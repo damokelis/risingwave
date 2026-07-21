@@ -502,12 +502,25 @@ impl<S: StateStore> ParallelizedCdcBackfillExecutor<S> {
                                 None => {
                                     tracing::info!(
                                         %table_id,
+                                        %upstream_table_name,
                                         split_id = split.split_id,
-                                        "snapshot read stream ends"
+                                        upstream_buffer_len = upstream_chunk_buffer.len(),
+                                        row_count,
+                                        "pbf_debug_snapshot_read_stream_ends"
                                     );
+                                    let mut buffered_cardinality: u64 = 0;
                                     for chunk in upstream_chunk_buffer.drain(..) {
+                                        buffered_cardinality =
+                                            buffered_cardinality.saturating_add(chunk.cardinality() as u64);
                                         yield Message::Chunk(chunk);
                                     }
+                                    tracing::info!(
+                                        %table_id,
+                                        %upstream_table_name,
+                                        split_id = split.split_id,
+                                        buffered_cardinality,
+                                        "pbf_debug_flushed_upstream_buffer"
+                                    );
 
                                     split_cdc_offset_high = {
                                         // Limit concurrent CDC connections globally to 10 using a semaphore.
@@ -533,6 +546,14 @@ impl<S: StateStore> ParallelizedCdcBackfillExecutor<S> {
                                 Some(chunk) => {
                                     let chunk_cardinality = chunk.cardinality() as u64;
                                     row_count = row_count.saturating_add(chunk_cardinality);
+                                    tracing::info!(
+                                        %table_id,
+                                        %upstream_table_name,
+                                        split_id = split.split_id,
+                                        chunk_cardinality,
+                                        row_count,
+                                        "pbf_debug_snapshot_chunk_yielded"
+                                    );
                                     yield Message::Chunk(mapping_chunk(
                                         chunk,
                                         &self.output_indices,
@@ -542,6 +563,13 @@ impl<S: StateStore> ParallelizedCdcBackfillExecutor<S> {
                         }
                     }
                 }
+                tracing::info!(
+                    %table_id,
+                    %upstream_table_name,
+                    split_id = split.split_id,
+                    row_count,
+                    "pbf_debug_before_mutate_state_finished"
+                );
                 // Mark current split backfill as finished. The state will be persisted by next barrier.
                 state_impl
                     .mutate_state(
