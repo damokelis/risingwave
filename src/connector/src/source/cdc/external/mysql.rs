@@ -1154,9 +1154,20 @@ impl MySqlExternalTableReader {
             ));
         }
 
+        // DEBUG: log the SQL and params for pbf split snapshot read
+        tracing::info!(
+            table = %Self::get_normalized_table_name(&table_name),
+            sql = %sql,
+            is_first_split,
+            is_last_split,
+            param_count = params.len(),
+            "pbf_split_snapshot_read_start"
+        );
+
         let mut conn = self.pool.get_conn().await?;
         conn.exec_drop("SET time_zone = \"+00:00\"", ()).await?;
 
+        let mut yielded_count: u64 = 0;
         if params.is_empty() {
             let rs_stream = sql.stream::<mysql_async::Row, _>(&mut conn).await?;
             let row_stream = rs_stream.map(|row| {
@@ -1166,7 +1177,9 @@ impl MySqlExternalTableReader {
             pin_mut!(row_stream);
             #[for_await]
             for row in row_stream {
-                yield row?;
+                let r = row?;
+                yielded_count += 1;
+                yield r;
             }
         } else {
             let rs_stream = sql
@@ -1180,10 +1193,18 @@ impl MySqlExternalTableReader {
             pin_mut!(row_stream);
             #[for_await]
             for row in row_stream {
-                yield row?;
+                let r = row?;
+                yielded_count += 1;
+                yield r;
             }
         }
         drop(conn);
+
+        tracing::info!(
+            table = %Self::get_normalized_table_name(&table_name),
+            yielded_count,
+            "pbf_split_snapshot_read_end"
+        );
     }
 }
 
